@@ -4,17 +4,25 @@ from functools import cmp_to_key
 from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
 
-def moveBy(layer, dx, dy):
-    dx = round(dx)
-    dy = round(dy)
-    pos = layer.position()
-    layer.move(pos.x()+dx, pos.y()+dy)
-    for child in layer.childNodes():
-        moveBy(child, dx, dy)
+NEVER_TOUCH = {"filllayer", "filterlayer", "transformmask"}
 
-def moveTo(layer, x, y):
-    pos = layer.bounds()
-    moveBy(layer, x-pos.x(), y-pos.y())
+def moveBy(layer, dx, dy, bounds, pos):
+
+    if layer.type() in NEVER_TOUCH or bounds.isEmpty():
+        return
+
+    dx = int(round(dx))
+    dy = int(round(dy))
+    if dx == 0 and dy == 0:
+        return
+
+    childBounds = [(child, child.bounds(), child.position()) for child in layer.childNodes()]
+    layer.move(pos.x()+dx, pos.y()+dy)
+    for child, bounds, pos in childBounds:
+        moveBy(child, dx, dy, bounds, pos)
+
+def moveTo(layer, x, y, bounds, pos):
+    moveBy(layer, x-bounds.x(), y-bounds.y(), bounds, pos)
     
 def testEnable():
     
@@ -44,20 +52,19 @@ def testEnable():
             
 def processArrange(alignH, alignV): # 0: NOP, 1: L/T, 2: C/C, 3: R/B, 4: D/D
 
-    def processAlign(layer, refBounds):
-        bounds = layer.bounds()
+    def processAlign(layer, refBounds, bounds, pos):
         if alignH == 1:
-            moveTo(layer, refBounds.x(), bounds.y())
+            moveTo(layer, refBounds.x(), bounds.y(), bounds, pos)
         elif alignH == 2:
-            moveTo(layer, refBounds.x()+(refBounds.width()-bounds.width())/2, bounds.y())
+            moveTo(layer, refBounds.x()+(refBounds.width()-bounds.width())/2, bounds.y(), bounds, pos)
         elif alignH == 3:
-            moveTo(layer, refBounds.x()+refBounds.width()-bounds.width(), bounds.y())
+            moveTo(layer, refBounds.x()+refBounds.width()-bounds.width(), bounds.y(), bounds, pos)
         elif alignV == 1:
-            moveTo(layer, bounds.x(), refBounds.y())
+            moveTo(layer, bounds.x(), refBounds.y(), bounds, pos)
         elif alignV == 2:
-            moveTo(layer, bounds.x(), refBounds.y()+(refBounds.height()-bounds.height())/2)
+            moveTo(layer, bounds.x(), refBounds.y()+(refBounds.height()-bounds.height())/2, bounds, pos)
         elif alignV == 3:
-            moveTo(layer, bounds.x(), refBounds.y()+refBounds.height()-bounds.height())
+            moveTo(layer, bounds.x(), refBounds.y()+refBounds.height()-bounds.height(), bounds, pos)
 
     enableA, enableD, activeLayer, processLayers = testEnable()
             
@@ -77,10 +84,11 @@ def processArrange(alignH, alignV): # 0: NOP, 1: L/T, 2: C/C, 3: R/B, 4: D/D
                 right = r
         span = right - left + 1
         gap = (span - width) / len(processLayers)
-        x = layers[0].bounds().x() + layers[0].bounds().width() - 1 + gap + 1 
-        for layer in layers[1:]:
-            moveTo(layer, x, layer.bounds().y())
-            x += layer.bounds().width() - 1 + gap + 1                
+        x = layers[0].bounds().x() + layers[0].bounds().width() - 1 + gap + 1
+        layerBounds = [(layer, layer.bounds(), layer.position()) for layer in layers[1:]]
+        for layer, bounds, pos in layerBounds:
+            moveTo(layer, x, bounds.y(), bounds, pos)
+            x += bounds.width() - 1 + gap + 1
     elif alignV == 4:
         if not enableD:
             return
@@ -97,21 +105,25 @@ def processArrange(alignH, alignV): # 0: NOP, 1: L/T, 2: C/C, 3: R/B, 4: D/D
                 bottom = b
         span = bottom - top + 1
         gap = (span - height) / len(processLayers)
-        y = layers[0].bounds().y() + layers[0].bounds().height() - 1 + gap + 1 
-        for layer in layers[1:]:
-            moveTo(layer, layer.bounds().x(), y)
-            y += layer.bounds().height() - 1 + gap + 1                
+        y = layers[0].bounds().y() + layers[0].bounds().height() - 1 + gap + 1
+        layerBounds = [(layer, layer.bounds(), layer.position()) for layer in layers[1:]]
+        for layer, bounds, pos in layerBounds:
+            moveTo(layer, bounds.x(), y, bounds, pos)
+            y += bounds.height() - 1 + gap + 1
     elif enableA:
         # align selected layers to active layer
         activeBounds = activeLayer.bounds()
-        for layer in processLayers:
-            processAlign(layer, activeBounds)
+        layerBounds = [(layer, layer.bounds(), layer.position()) for layer in processLayers]
+        for layer, bounds, pos in layerBounds:
+            processAlign(layer, activeBounds, bounds, pos)
     else:
         # align active layer to page
         pageBounds = Application.activeDocument().bounds()
-        processAlign(activeLayer, pageBounds)
+        processAlign(activeLayer, pageBounds, activeLayer.bounds())
  
-    Application.activeDocument().refreshProjection()
+    doc = Application.activeDocument()
+    doc.refreshProjection()
+    doc.waitForDone()
 
 def processArrangeSize(alignW, alignH):
 
@@ -123,14 +135,20 @@ def processArrangeSize(alignW, alignH):
     w = activeLayer.bounds().width();
     h = activeLayer.bounds().height();
 
-    for layer in processLayers:
-        w_ = layer.bounds().width();
-        h_ = layer.bounds().height();
+    layerBounds = [(layer, layer.bounds()) for layer in processLayers]
+
+    for layer, bounds in layerBounds:
+
+        if layer.type() in NEVER_TOUCH or bounds.isEmpty():
+            continue
+
+        w_ = bounds.width();
+        h_ = bounds.height();
         if alignW:
             w_ = w
         if alignH:
             h_ = h
-        layer.scaleNode(layer.bounds().topLeft(), w_, h_, "Bicubic")
+        layer.scaleNode(bounds.topLeft(), w_, h_, "Bicubic")
 
 def e_alignLeft():
     processArrange(1, 0)
